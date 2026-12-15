@@ -473,6 +473,15 @@ _OUTBOUND_AT_TAG_RE = re.compile(r'<at\s+user_id="([^"]+)">([^<]*)</at>')
 _LEADING_AT_TAGS_RE = re.compile(r'^(?:\s*<at\s+user_id="[^"]+">[^<]*</at>\s*[，,、]?\s*)+')
 
 
+def _plain_run(text: str) -> str:
+    """Strip markdown from a text run but keep its edge spaces, so they still separate it from the neighbouring ``at``."""
+    core = text.strip()
+    if not core:
+        return text
+    lead, trail = text[: len(text) - len(text.lstrip())], text[len(text.rstrip()) :]
+    return lead + _strip_markdown_to_plain_text(core) + trail
+
+
 def _split_at_elements(line: str, *, strip_md: bool) -> list[dict[str, str]]:
     """One post row for a line with ``<at user_id="...">name</at>`` tags: text runs and native ``at`` elements."""
     elements: list[dict[str, str]] = []
@@ -480,7 +489,7 @@ def _split_at_elements(line: str, *, strip_md: bool) -> list[dict[str, str]]:
     for match in _OUTBOUND_AT_TAG_RE.finditer(line):
         prefix = line[pos:match.start()]
         if strip_md and prefix:
-            prefix = _strip_markdown_to_plain_text(prefix)
+            prefix = _plain_run(prefix)
         if prefix:
             elements.append({"tag": "text", "text": prefix})
         uid = match.group(1)
@@ -488,7 +497,7 @@ def _split_at_elements(line: str, *, strip_md: bool) -> list[dict[str, str]]:
         pos = match.end()
     tail = line[pos:]
     if strip_md and tail:
-        tail = _strip_markdown_to_plain_text(tail)
+        tail = _plain_run(tail)
     if tail:
         elements.append({"tag": "text", "text": tail})
     return elements

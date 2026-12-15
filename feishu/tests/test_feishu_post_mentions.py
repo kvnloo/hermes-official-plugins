@@ -30,3 +30,15 @@ def test_mentions_inside_code_blocks_stay_literal():
 def test_empty_name_falls_back_to_the_id():
     assert _build_markdown_post_rows('<at user_id="ou_a"></at> hi')[0][0] == {"tag": "at", "user_id": "ou_a",
                                                                             "user_name": "ou_a"}
+
+
+def test_markdown_line_keeps_spaces_around_mentions():
+    rows = _build_markdown_post_rows('- item <at user_id="ou_a">A</at> done')
+    assert rows == [[{"tag": "text", "text": "- item "}, {"tag": "at", "user_id": "ou_a", "user_name": "A"},
+                     {"tag": "text", "text": " done"}]]
+
+
+def test_markdown_line_keeps_one_space_between_adjacent_mentions():
+    rows = _build_markdown_post_rows('**x** <at user_id="ou_a">A</at> <at user_id="ou_b">B</at> y')
+    assert rows[0][1:4] == [{"tag": "at", "user_id": "ou_a", "user_name": "A"}, {"tag": "text", "text": " "},
+                            {"tag": "at", "user_id": "ou_b", "user_name": "B"}]
