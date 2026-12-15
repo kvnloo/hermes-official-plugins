@@ -69,3 +69,8 @@ class TestExpressHostIdentity:
     def test_real_express_host_gets_studio_guidance(self):
         out = _adapter().wrong_gemini_surface_guidance(EXPRESS, AQ_KEY, _permission_denied())
         assert out, "expected studio-key-on-express guidance for the real express host"
+
+    def test_openapi_endpoints_base_gets_no_guidance(self):
+        """The OAuth Vertex ``/endpoints/openapi`` base is not the express surface."""
+        base = "https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi"
+        assert _adapter().wrong_gemini_surface_guidance(base, "AIza" + "x" * 10, _permission_denied()) == ""
