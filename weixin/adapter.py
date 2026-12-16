@@ -1067,7 +1067,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         context_token = str(message.get("context_token") or "").strip()
         if context_token:
             await self._token_store.set(self._account_id, sender_id, context_token)
-        await self._flush_held_outbound(sender_id)
+        await self._flush_held_outbound(effective_chat_id)
         if self._poll_session and self._token and not self._typing_cache.get(sender_id):
             asyncio.create_task(self._fetch_typing_ticket(self._poll_session, sender_id, context_token or None, "getConfig failed"))
         media_paths: list[str] = []
@@ -1290,22 +1290,22 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         sent = 0
         context_token = self._token_store.get(self._account_id, chat_id)
         for idx, item in enumerate(queue):
-            try:
-                for chunk in self._split_text(item["text"]):
-                    if chunk and chunk.strip():
-                        await self._send_text_chunk(
-                            chat_id=chat_id,
-                            chunk=chunk,
-                            context_token=context_token,
-                            client_id=f"hermes-weixin-{uuid.uuid4().hex}",
-                        )
-                sent += 1
-            except Exception as exc:
-                logger.warning("[%s] failed flushing held outbound for %s: %s", self.name, _safe_id(chat_id), exc)
-                if "session not ready" in str(exc).lower():
-                    held[chat_id] = queue[idx:] + held.get(chat_id, [])
-                break
+            chunks = [c for c in self._split_text(item["text"]) if c and c.strip()]
+            for pos, chunk in enumerate(chunks):
+                try:
+                    await self._send_text_chunk(
+                        chat_id=chat_id, chunk=chunk, context_token=context_token, client_id=f"hermes-weixin-{uuid.uuid4().hex}")
+                except Exception as exc:
+                    logger.warning("[%s] failed flushing held outbound for %s: %s", self.name, _safe_id(chat_id), exc)
+                    unsent = {**item, "text": "\n".join(chunks[pos:])}
+                    held[chat_id] = [unsent, *queue[idx + 1:], *held.get(chat_id, [])]
+                    return sent
+            sent += 1
         return sent
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A held send must not be re-sent by core's plain-text fallback, which would queue a second copy."""
+        return "session not ready" in (result.error or "") or super()._send_retry_is_final(result)
 
     async def _ensure_typing_ticket(self, chat_id: str) -> Optional[str]:
         """Return a valid typing ticket, refreshing via getConfig once the 600s TTL evicts it —
