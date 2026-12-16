@@ -317,6 +317,23 @@ class TestFeishuCardQuoteContent(unittest.TestCase):
         self.assertNotIn("b_value", normalized.text_content)
 
 
+    def test_other_form_controls_quote_labels_without_identifiers(self):
+        from feishu_plugin.adapter import normalize_feishu_message
+
+        options = [{"text": {"tag": "plain_text", "content": "Blue"}, "value": "opt_42"}]
+        controls = [
+            {"tag": "multi_select_static", "name": "colors_id", "options": options},
+            {"tag": "overflow", "name": "more_id", "options": options},
+            {"tag": "input", "name": "reason_id", "placeholder": {"tag": "plain_text", "content": "Why?"}},
+        ]
+        normalized = normalize_feishu_message(
+            message_type="interactive",
+            raw_content=json.dumps({"schema": "2.0", "body": {"elements": [{"tag": "column", "elements": controls}]}}),
+        )
+
+        self.assertEqual(normalized.text_content, "Blue\nWhy?")
+
+
 class TestFeishuAdapterMessaging(unittest.TestCase):
 
     def test_disconnect_sends_websocket_close_frame(self):

@@ -761,6 +761,13 @@ def _normalize_share_chat_message(payload: dict[str, Any]) -> FeishuNormalizedMe
     )
 
 
+# Form controls carry callback identifiers in ``name`` / ``value`` / ``options[].value``.
+_CARD_FORM_CONTROL_TAGS = {
+    "select_static", "multi_select_static", "select_person", "multi_select_person", "overflow", "input",
+    "checker", "date_picker", "picker_time", "picker_datetime",
+}
+
+
 def _card_display_fields(node: Any) -> Any:
     if isinstance(node, list):
         return [_card_display_fields(item) for item in node]
@@ -768,14 +775,14 @@ def _card_display_fields(node: Any) -> Any:
         return node
     tag = str(node.get("tag") or node.get("type") or "").strip().lower()
     button = tag == "button"
-    select_static = tag == "select_static"
+    control = tag in _CARD_FORM_CONTROL_TAGS
     cleaned: dict[str, Any] = {}
     for key, item in node.items():
         if key == "behaviors":
             continue
-        if select_static and key in {"name", "value"}:
+        if control and key in {"name", "value"}:
             continue
-        if select_static and key == "options" and isinstance(item, list):
+        if control and key == "options" and isinstance(item, list):
             cleaned[key] = [
                 {"text": option["text"]} if isinstance(option, dict) and "text" in option else {}
                 for option in item
@@ -862,7 +869,7 @@ def _collect_action_labels(payload: Any) -> list[str]:
             continue
         if tag == "button":
             label = _first_non_empty_text(*_collect_text_segments(item.get("text"), in_rich_block=True))
-        elif tag == "select_static":
+        elif tag in {"select_static", "overflow"}:
             label = _first_non_empty_text(_card_text_value(item.get("text")), _card_text_value(item.get("placeholder")))
         else:
             label = _first_text_field(item, "text", "name", "value", deep=("text", "content", "name", "value"))
