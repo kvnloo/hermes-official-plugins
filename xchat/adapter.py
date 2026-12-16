@@ -474,6 +474,8 @@ class XChatAdapter(BasePlatformAdapter):
         # KeyChange blobs already seen: the events meta repeats them, and only a new one
         # warrants re-fetching the participants' public keys.
         self._seen_key_events: Set[str] = set()
+        # Consecutive public-key fetch failures, per (conversation, sender).
+        self._key_fetch_failures: Dict[tuple, int] = {}
 
         logger.info(
             "[xchat] adapter initialized: user_id=%s poll=%.0fs pinned=%d refresh=%s",
@@ -787,11 +789,12 @@ class XChatAdapter(BasePlatformAdapter):
         # keys even when they were already seen, or the new version's signing key never reaches the
         # SDK and every rotated key stays unverifiable (#173).
         new_key_events = [k for k in key_events_b64 if k not in self._seen_key_events]
-        self._seen_key_events.update(new_key_events)
         refresh = (
             _key_change_participants(conv_id, collected, self._bot_user_id) if new_key_events else set()
         )
-        await self._register_signing_keys(collected, refresh=refresh)
+        keys_pending = await self._register_signing_keys(collected, refresh=refresh, conv_id=conv_id)
+        if not keys_pending:
+            self._seen_key_events.update(new_key_events)
 
         # Verify + cache any conversation-key changes FIRST (after signing
         # keys are registered — an unverifiable KeyChange is dropped by the
@@ -834,20 +837,11 @@ class XChatAdapter(BasePlatformAdapter):
                 event = self._crypto.decrypt_one(
                     event_b64, self._conversation_keys.get(_conv_key(conv_id)) or None
                 )
-                failures = getattr(self, "_decrypt_failures", None)
-                if failures is not None:
-                    failures.pop(event_id, None)
             except Exception as e:
                 logger.warning("[xchat] decrypt failed conv=%s event=%s: %s", conv_id, event_id, e)
-                self._seen_event_ids.pop(event_id, None)
-                failures = getattr(self, "_decrypt_failures", None)
-                if failures is None:
-                    failures = self._decrypt_failures = {}
-                attempts = failures.get(event_id, 0) + 1
-                failures[event_id] = attempts
-                if attempts < 3:
-                    break  # retry on next poll before advancing cursor past this event
-                failures.pop(event_id, None)
+                if keys_pending:
+                    self._seen_event_ids.pop(event_id, None)
+                    break  # a key fetch failed: re-read this event on the next poll
                 self._set_cursor(conv_id, event_id)
                 continue
 
@@ -1089,9 +1083,13 @@ class XChatAdapter(BasePlatformAdapter):
             self._seen_event_ids.pop(eid, None)
 
     async def _register_signing_keys(
-        self, events: List[Dict[str, Any]], refresh: Optional[set] = None
-    ) -> None:
-        """Fetch public keys for new senders, plus *refresh* senders unconditionally."""
+        self, events: List[Dict[str, Any]], refresh: Optional[set] = None, conv_id: str = ""
+    ) -> bool:
+        """Fetch public keys for new senders, plus *refresh* senders unconditionally.
+
+        True when a fetch failed and is still worth retrying (fewer than 3 failures in a row).
+        """
+        retry = False
         assert self._api is not None and self._crypto is not None
         refresh = set(refresh or ())
         senders = {
@@ -1119,11 +1117,16 @@ class XChatAdapter(BasePlatformAdapter):
                         }
                     )
                 self._known_senders.add(sender_id)
+                self._key_fetch_failures.pop((conv_id, sender_id), None)
             except Exception:
                 logger.warning("[xchat] public-key fetch failed sender=%s", sender_id)
+                failures = self._key_fetch_failures.get((conv_id, sender_id), 0) + 1
+                self._key_fetch_failures[(conv_id, sender_id)] = failures
+                retry = retry or failures < 3
         if senders and self._signing_keys:
             # The SDK store is replaced wholesale — push the full roster.
             self._crypto.set_signing_keys(self._signing_keys)
+        return retry
 
     # -- Inbound dispatch --------------------------------------------------------
 
