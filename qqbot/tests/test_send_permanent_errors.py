@@ -57,6 +57,22 @@ class TestPermanentSendErrorClassification:
         assert not result.retryable
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("detail", [
+        "(QQ code 40034005): 回复消息msg_id已过期",
+        "(QQ code 304103): 消息ID已过期，不能回复",
+    ])
+    async def test_expired_msg_id_permanent(self, monkeypatch, detail):
+        import qqbot_plugin.adapter as mod
+        monkeypatch.setattr(mod.asyncio, "sleep", mock.AsyncMock())
+        adapter = _adapter()
+        adapter._send_c2c_text = mock.AsyncMock(side_effect=RuntimeError(f"QQ Bot API error [400] {detail}"))
+
+        result = await adapter._send_chunk("test_openid", "hello", "expired_msg_id")
+
+        assert adapter._send_c2c_text.await_count == 1
+        assert not result.retryable
+
+    @pytest.mark.asyncio
     async def test_transient_error_still_retries(self, monkeypatch):
         import qqbot_plugin.adapter as mod
         monkeypatch.setattr(mod.asyncio, "sleep", mock.AsyncMock())

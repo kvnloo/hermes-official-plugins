@@ -1513,6 +1513,7 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
     _PERMANENT_SEND_ERRORS = (
         "invalid", "forbidden", "not found",
         "40034024", "40034128", "40034129", "40034130",
+        "40034005", "304103",  # reply msg_id expired
         "无效", "越权", "超限",
     )
 
