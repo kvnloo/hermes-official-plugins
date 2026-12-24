@@ -78,7 +78,7 @@ def test_frontmatter_meets_the_skill_standards():
     assert fm["name"] == "model-routing"
     desc = fm["description"]
     assert len(desc) <= 60 and desc.endswith(".") and desc.count(".") == 1
-    assert desc == advanced_delegation_plugin.SKILL_DESCRIPTION
+    assert desc == advanced_delegation_plugin.SKILLS["model-routing"]
     for word in ("powerful", "comprehensive", "seamless", "advanced"):
         assert word not in desc.lower()
     assert fm["version"] and fm["author"]
@@ -474,14 +474,13 @@ class _RecordingCtx:
         return lambda *a, **k: None
 
 
-def test_register_ships_the_skill_with_the_providers():
+def test_register_ships_the_skills_with_the_providers():
     pytest.importorskip("agent.delegation_provider", reason="Hermes core without pluggable delegation providers")
     ctx = _RecordingCtx()
     advanced_delegation_plugin.register(ctx)
-    (skill,) = ctx.skills
-    assert skill["name"] == "model-routing"
-    assert Path(skill["path"]) == SKILL_MD and Path(skill["path"]).is_file()
-    assert skill["description"] == advanced_delegation_plugin.SKILL_DESCRIPTION
+    assert {s["name"]: s["description"] for s in ctx.skills} == advanced_delegation_plugin.SKILLS
+    assert Path(ctx.skills[0]["path"]) == SKILL_MD
+    assert all(Path(s["path"]).is_file() for s in ctx.skills)
 
 
 def test_a_failing_skill_registration_keeps_the_delegation_modes(caplog):
@@ -534,6 +533,8 @@ def test_skill_loads_through_the_real_plugin_manager(tmp_path, plugin_root):
         entry = manager._plugin_skills["advanced-delegation:model-routing"]
         assert Path(entry["path"]).name == "SKILL.md"
         assert (Path(entry["path"]).parent / "scripts" / "route_ledger.py").is_file()
+        search = Path(manager._plugin_skills["advanced-delegation:parallel-search"]["path"])
+        assert (search.parent / "scripts" / "search_run.py").is_file()
     finally:
         manager.unload()
 

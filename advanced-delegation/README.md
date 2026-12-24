@@ -313,6 +313,21 @@ warning and the delegation modes still load.
   leaves the machine.
 - **No tools, hooks or dependencies.** The skill adds none; it drives `delegate_task`.
 
+## Parallel search skill
+
+`parallel-search` is for one hard problem that a command can score, such as a kernel's run time or a
+heuristic's result. The agent tries once alone, then runs a few small teams that never see each other,
+scores their files itself, and restarts each team from its best files only. Load it with
+`skill_view('advanced-delegation:parallel-search')` or `/skill advanced-delegation:parallel-search`.
+
+- **You set the size.** `init` takes the number of teams, agents per team and legs, and prints the most
+  subagents the run can start. Nothing runs on its own.
+- **Scores come from clean copies.** The helper (`skills/parallel-search/scripts/search_run.py`, stdlib
+  Python) puts only the files you named onto an untouched copy of the project before scoring.
+- **Works in every mode**, with subagents that share this machine's files. It adds no tools, hooks or
+  dependencies and writes only to the run folder you name, plus temporary copies while scoring.
+- `skills/parallel-search/references/evidence.md` lists the studies behind it and what they do not show.
+
 ## Development
 
 ```bash
