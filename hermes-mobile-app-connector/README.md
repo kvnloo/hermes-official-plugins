@@ -100,6 +100,8 @@ platforms:
     hook_platforms: [api_server, homeassistant, webhook]   # default: unset
 ```
 
+An API server client's own chores send no reply push either: a `### Task:` prompt whose opening instruction matches Open WebUI or Hermes Mobile's title, tags or follow-up generation templates. Other `### Task:` prompts (such as Open WebUI 0.6's document-question wrapper or user-written tasks) still notify.
+
 A gateway platform that is not listed sends no reply push and shows no Live Activity. So to keep a client that already notifies you (an ACP editor, say) off the phone, list the other platforms you use and leave it out. A natively notifying app you list (`telegram`) sends reply pushes but still shows no Live Activity. The list does not apply to sessions of the mobile app, Desktop, the TUI or the CLI, to subagents, to cron, or to `deliver: push`, and approvals and questions still notify on every platform. An empty list counts as unset. Edits are picked up without a restart.
 
 ### While you are at the computer

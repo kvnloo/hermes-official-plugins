@@ -1377,6 +1377,56 @@ def _on_unload():
     _report_activity("unload")
 
 
+# An API server client can run its own chores on the agent (chat title, tags, suggested
+# follow-ups), each an ordinary api_server turn whose prompt begins with "### Task:" followed by
+# one of Open WebUI / Hermes Mobile's task instructions. Hermes does not mark them, so matching
+# the concrete instruction after the heading keeps real "### Task:" prompts (such as Open WebUI
+# 0.6's DEFAULT_RAG_TEMPLATE document-question wrapper or user-written tasks) notifying while
+# still suppressing short client task calls regardless of reply formatting.
+_CLIENT_TASK_INSTRUCTIONS = (
+    "Generate a concise title summarizing the chat history.",
+    "Generate a concise, 3-5 word title with an emoji summarizing the chat history.",
+    (
+        "Generate 1-3 broad tags categorizing the main themes of the chat history, "
+        "along with 1-3 more specific subtopic tags."
+    ),
+    (
+        "Predict 3-5 useful messages this user might naturally send next to advance "
+        "their current objective."
+    ),
+    (
+        "Suggest 3-5 relevant follow-up questions or prompts that the user might naturally ask next "
+        "in this conversation as a **user**, based on the chat history, to help continue or deepen "
+        "the discussion."
+    ),
+    (
+        "Suggest 3-5 relevant follow-up questions or prompts in the chat's primary language that "
+        "the user might naturally ask next in this conversation as a **user**, based on the chat "
+        "history, to help continue or deepen the discussion."
+    ),
+)
+
+
+def _client_task_turn(user_message):
+    """Whether *user_message* is an API client's own title, tags or follow-up task prompt."""
+    if not isinstance(user_message, str):
+        return False
+    prompt = user_message.lstrip()
+    if not prompt.startswith("### Task:"):
+        return False
+    rest = prompt[len("### Task:"):]
+    if not rest or not rest[0].isspace():
+        return False
+    lines = rest.lstrip().splitlines()
+    if not lines:
+        return False
+    instruction = " ".join(lines[0].split())
+    return any(
+        instruction == known or instruction.startswith(f"{known} ")
+        for known in _CLIENT_TASK_INSTRUCTIONS
+    )
+
+
 def _on_turn_reply(*args, **kwargs):
     """``post_llm_call``: the turn's final reply, as the user reads it (after
     output transforms), on every surface. ``on_session_end`` decides on it."""
@@ -1384,6 +1434,13 @@ def _on_turn_reply(*args, **kwargs):
     session_id = str(fields.get("session_id") or "")
     body = fields.get("assistant_response")
     if not session_id or not isinstance(body, str) or not body.strip():
+        return
+    if (str(fields.get("platform") or "").lower() == "api_server"
+            and _client_task_turn(fields.get("user_message"))):
+        with _replies_lock:
+            _replies.pop(session_id, None)
+        # Nobody typed it and the client reads the answer as data: keep no reply to notify.
+        logger.info("Push reply suppressed: API client task call (session=%s)", session_id)
         return
     with _replies_lock:
         _replies.pop(session_id, None)
