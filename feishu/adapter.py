@@ -3955,7 +3955,10 @@ class FeishuAdapter(FeishuModelPickerMixin, FeishuChoiceCardsMixin, FeishuSynthe
         prior_task = task_map.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        task_map[key] = asyncio.create_task(flush_fn(key))
+        task = asyncio.create_task(flush_fn(key))
+        # Nothing awaits a timer flush. A newer arrival cancels it, which is not a failure.
+        task.add_done_callback(lambda done: done.cancelled() or FeishuAdapter._log_background_failure(done))
+        task_map[key] = task
 
     def _pop_text_batch(self, key: str) -> Optional[MessageEvent]:
         self._pending_text_batch_counts.pop(key, None)
