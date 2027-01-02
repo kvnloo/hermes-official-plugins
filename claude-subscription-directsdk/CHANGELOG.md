@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Every request failed with `FileNotFoundError` after the temp directory (Hermes' `cache/scratch`, its `TMPDIR`) was removed under a running Hermes, for as long as it stayed missing. It is now made again. A request also failed when a temp cleanup ran while it waited for a free Claude Code slot: its folder is now made after that wait. A fallback working directory used earlier in the process is no longer put back with its parents, which could bring back a deleted profile.
+
 ## [0.5.14] - 2026-12-29
 
 ### Changed

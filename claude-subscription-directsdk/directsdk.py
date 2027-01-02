@@ -7,7 +7,7 @@ import base64
 import binascii
 import copy
 from collections import OrderedDict, deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import hashlib
 import inspect
 import json
@@ -39,7 +39,7 @@ try:
         apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
         apply_traffic_policy, check_extra_usage, drop_api_credentials, egress_env, login_confirmed_signed_in, max_concurrent, observe_rate_limit,
         pool_has_another_login, reap_orphaned_refresh_lock, refresh_in_flight, relay, resolve_upstream, scrub_hermes_internal_env, Upstream,
-        wait_out_refresh)
+        temp_root, wait_out_refresh)
 except ImportError:
     import concurrency
     from cli_facts import npm_modules
@@ -51,7 +51,7 @@ except ImportError:
         apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
         apply_traffic_policy, check_extra_usage, drop_api_credentials, egress_env, login_confirmed_signed_in, max_concurrent, observe_rate_limit,
         pool_has_another_login, reap_orphaned_refresh_lock, refresh_in_flight, relay, resolve_upstream, scrub_hermes_internal_env, Upstream,
-        wait_out_refresh)
+        temp_root, wait_out_refresh)
 
 
 logger = logging.getLogger(__name__)
@@ -1120,9 +1120,10 @@ def _tighten(path):
 
 
 def _create_private(path):
-    """Create path closed to others; False when something already sits there."""
+    """Create path closed to others; False when something already sits there. Only the last level is made: the
+    caller sees to the parents, so nothing here brings back a deleted profile's home."""
     try:
-        os.makedirs(path, mode=0o700)
+        os.mkdir(path, 0o700)
     except FileExistsError:
         return False
     _tighten(path)
@@ -1173,7 +1174,7 @@ def shared_workdir():
     """
     if not hasattr(os, 'getuid'):
         return None
-    path = Path(tempfile.gettempdir()) / f'claude-directsdk-cwd-{os.getuid()}'
+    path = Path(temp_root()) / f'claude-directsdk-cwd-{os.getuid()}'
     try:
         parent = path.parent.stat().st_mode
         if parent & 0o022 and not parent & stat.S_ISVTX:
@@ -1222,6 +1223,7 @@ def process_workdir():
         if _process_cwd is not None:
             # A predictable path in a shared tempdir: never adopt one someone else recreated.
             try:
+                temp_root()  # a cleanup may have taken the temp directory too
                 _create_private(_process_cwd)
                 ours = _private_dir(_process_cwd)
             except OSError:
@@ -1229,7 +1231,7 @@ def process_workdir():
             if ours:
                 os.utime(_process_cwd)
                 return _process_cwd
-        _process_cwd = _tighten(tempfile.mkdtemp(prefix='claude-directsdk-cwd-'))
+        _process_cwd = _tighten(tempfile.mkdtemp(prefix='claude-directsdk-cwd-', dir=temp_root()))
         atexit.register(shutil.rmtree, _process_cwd, ignore_errors=True)
         return _process_cwd
 
@@ -1433,17 +1435,7 @@ class Client:
             if not _swept:
                 _swept = True
                 threading.Thread(target=_sweep_dead_requests, daemon=True, name='directsdk-sweep').start()
-            # Per-request files only; native runs in the stable cwd from _workdir. Windows stragglers
-            # can still hold these open for a moment, and cleanup must not fail the request.
-            with tempfile.TemporaryDirectory(prefix='claude-directsdk-', ignore_cleanup_errors=True) as tmp:
-                root = Path(tmp)
-                # No tools means no inert MCP helper: skipping it drops its interpreter start (~0.6 s)
-                # and one server handshake from every tool-less call, e.g. titles and summaries (#42).
-                mcp = {'mcpServers': {}}
-                if manifest:
-                    (root / 'tools.json').write_text(json.dumps(manifest), encoding='utf-8')
-                    (root / 'inert_mcp.py').write_text(INERT_MCP, encoding='utf-8')
-                    mcp = {'mcpServers': {'hermes': {'command': sys.executable, 'args': [str(root / 'inert_mcp.py'), str(root / 'tools.json')]}}}
+            with ExitStack() as request_files:  # holds the request folder, made after the waits below
                 env = _with_login_identity(_with_windows_essentials(dict(self.env if self.env is not None else os.environ)))
                 if self.env is None:
                     # Explicit env= is a controlled fixture and keeps its login; only Hermes' own env is filtered.
@@ -1510,6 +1502,21 @@ class Client:
                 # never replayed, so the relay drops its message cache marks instead of moving them.
                 request.admission.one_shot = kwargs.get('hermes_auxiliary') is True and not manifest and len(frames) == 1
                 env['ANTHROPIC_BASE_URL'] = request.admission.url
+                # Per-request files only; native runs in the stable cwd from _workdir. Windows stragglers
+                # can still hold these open for a moment, and cleanup must not fail the request. Made only now,
+                # so a temp cleanup during the waits above finds no request folder to take.
+                tmp = request_files.enter_context(tempfile.TemporaryDirectory(
+                    prefix='claude-directsdk-', dir=temp_root(), ignore_cleanup_errors=True))
+                root = Path(_tighten(tmp))  # some filesystems hand back 0770, which the check below refuses
+                if not _private_dir(root):
+                    raise PermissionError(f'Request folder is not ours alone: {root}')
+                # No tools means no inert MCP helper: skipping it drops its interpreter start (~0.6 s)
+                # and one server handshake from every tool-less call, e.g. titles and summaries (#42).
+                mcp = {'mcpServers': {}}
+                if manifest:
+                    (root / 'tools.json').write_text(json.dumps(manifest), encoding='utf-8')
+                    (root / 'inert_mcp.py').write_text(INERT_MCP, encoding='utf-8')
+                    mcp = {'mcpServers': {'hermes': {'command': sys.executable, 'args': [str(root / 'inert_mcp.py'), str(root / 'tools.json')]}}}
                 # Native settings apply env inside the process, avoiding execve's
                 # per-argument/environment-string limit for full Hermes schemas.
                 (root / 'settings.json').write_text(json.dumps({'env': {'CLAUDE_CODE_EXTRA_BODY': body}}), encoding='utf-8')

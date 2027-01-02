@@ -26,6 +26,7 @@ import threading
 import time
 from collections import namedtuple
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -921,6 +922,17 @@ def wait_out_refresh(env, running):
         time.sleep(0.1)
 
 
+def temp_root():
+    """``tempfile.gettempdir()``, made again when it has been removed since Python picked it. Python keeps that path for
+    the life of the process, so a cleanup of Hermes' scratch directory (its TMPDIR) under a running gateway failed
+    every temp folder with FileNotFoundError while it was missing."""
+    path = tempfile.gettempdir()
+    for level in (os.path.dirname(path), path):  # two levels and no more: <home>/cache/scratch never brings back <home>
+        with suppress(OSError):
+            os.mkdir(level, 0o700)
+    return path
+
+
 _probes = {}  # process -> the env it runs with
 _probes_lock = threading.Lock()
 _reaper_registered = False
@@ -947,7 +959,7 @@ def _probe(argv, *, input, env, timeout, prefix):
     killed and waited for before the dir goes, on every path; at exit a reaper does the same first.
     """
     global _reaper_registered
-    scratch = tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+    scratch = tempfile.TemporaryDirectory(prefix=prefix, dir=temp_root(), ignore_cleanup_errors=True)
     with _probes_lock:
         if not _reaper_registered:
             # After the first TemporaryDirectory: atexit runs LIFO, so this runs before tempfile's finalizers.
