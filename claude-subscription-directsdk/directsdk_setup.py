@@ -876,11 +876,16 @@ def _resolves_to_shared_native_login(config_dir, env):
     return False
 
 
-def _config_dir(env):
+def _config_dir(env, cwd=None):
     """Claude Code's config dir for a child env: CLAUDE_CONFIG_DIR, else ``~/.claude`` by Node's ``os.homedir()``
-    (%USERPROFILE% on Windows even when a Git Bash shell sets HOME elsewhere)."""
-    if env.get("CLAUDE_CONFIG_DIR"):
-        return Path(_expand_config_dir(env["CLAUDE_CONFIG_DIR"], env))
+    (%USERPROFILE% on Windows even when a Git Bash shell sets HOME elsewhere). A relative ``CLAUDE_CONFIG_DIR``
+    resolves against ``cwd`` when given."""
+    raw = (env.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if raw:
+        path = Path(_expand_config_dir(raw, env))
+        if cwd is not None and not path.is_absolute():
+            return Path(cwd) / path
+        return path
     return _env_home(env) / ".claude"
 
 

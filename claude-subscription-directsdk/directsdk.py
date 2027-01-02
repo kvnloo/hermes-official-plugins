@@ -33,10 +33,10 @@ try:
     from .cli_facts import npm_modules
     from .cli_update import update_hint
     from .model_catalog import accepts_thinking_disable, names_foreign_model, native_model, supported_effort, supports_adaptive_thinking
-    from .process_tree import kill_process_tree, own_process_group, unreaped
+    from .process_tree import SessionRegistration, kill_process_tree, note_session_start, own_process_group, remove_session_record, unreaped
     from .directsdk_setup import (
         CONSOLE_KEY_HINT, ClaudeCodeLoggedOut, INSTALL_HINT, installed_facts, logged_out_message, _MIN_CLAUDE_VERSION, missing_hint, _resolve as resolve_claude,
-        apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
+        _config_dir, apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
         apply_traffic_policy, check_extra_usage, drop_api_credentials, egress_env, login_confirmed_signed_in, max_concurrent, observe_rate_limit,
         pool_has_another_login, reap_orphaned_refresh_lock, refresh_in_flight, relay, resolve_upstream, scrub_hermes_internal_env, Upstream,
         wait_out_refresh)
@@ -45,10 +45,10 @@ except ImportError:
     from cli_facts import npm_modules
     from cli_update import update_hint
     from model_catalog import accepts_thinking_disable, names_foreign_model, native_model, supported_effort, supports_adaptive_thinking
-    from process_tree import kill_process_tree, own_process_group, unreaped
+    from process_tree import SessionRegistration, kill_process_tree, note_session_start, own_process_group, remove_session_record, unreaped
     from directsdk_setup import (
         CONSOLE_KEY_HINT, ClaudeCodeLoggedOut, INSTALL_HINT, installed_facts, logged_out_message, _MIN_CLAUDE_VERSION, missing_hint, _resolve as resolve_claude,
-        apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
+        _config_dir, apply_config_dir, apply_login, apply_pool_login, is_console_api_key, pool_login,
         apply_traffic_policy, check_extra_usage, drop_api_credentials, egress_env, login_confirmed_signed_in, max_concurrent, observe_rate_limit,
         pool_has_another_login, reap_orphaned_refresh_lock, refresh_in_flight, relay, resolve_upstream, scrub_hermes_internal_env, Upstream,
         wait_out_refresh)
@@ -677,12 +677,14 @@ class Request:
         wait_out_refresh(self.env, lambda: unreaped(process))
         kill_process_tree(process)
 
-    def spawn(self, command, *, stdin=subprocess.DEVNULL, **kwargs):
+    def spawn(self, command, *, stdin=subprocess.DEVNULL, session_record=None, **kwargs):
         with self.lock:
             if self.cancelled.is_set():
                 raise RuntimeError('Claude request cancelled')
             self.env = kwargs.get('env')
             self.process = subprocess.Popen(command, stdin=stdin, **kwargs, **own_process_group())
+            if session_record is not None:
+                self.process.session_record = session_record
         return self.process
 
 
@@ -700,6 +702,10 @@ def _kill_draining():
             thread.join()
     for process in list(_draining):
         kill_process_tree(process)
+        # The reader thread that also does this is a daemon and may not run again before the interpreter exits.
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+            remove_session_record(process)
 
 
 atexit.register(_kill_draining)
@@ -845,6 +851,7 @@ def _hand_off(process, admission, reader, err_drain, slot, tmp, settling=None):
                 kill_process_tree(process)
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=5)
+                    remove_session_record(process)
         finally:
             # The answer returned long ago; the slot frees only now that this native has exited.
             slot.release()
@@ -1530,7 +1537,10 @@ class Client:
                 session_id = conversation_session_id(system, frames)
                 request.admission.eager = session_id not in _BUFFER_TOOL_INPUT
                 command += ['--session-id', session_id]
-                p = request.spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', cwd=self._workdir(), env=env)
+                cwd = self._workdir()
+                spawned_ms = time.time_ns() // 1_000_000
+                session_record = SessionRegistration(_config_dir(env, cwd=cwd), cwd, session_id, spawned_ms)
+                p = request.spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', cwd=cwd, env=env, session_record=session_record)
                 # Native's stderr is diagnosis, not noise: a gateway-only failure (issue #44)
                 # previously vanished into DEVNULL, and the reporter had to patch the plugin to
                 # learn the stream was empty. Drain on a thread so the child never blocks.
@@ -1553,6 +1563,7 @@ class Client:
                 def read(process=p):
                     try:
                         for line in process.stdout:
+                            note_session_start(process)
                             events.put(json.loads(line))
                     except Exception as error:
                         events.put(error)
@@ -1563,6 +1574,7 @@ class Client:
                         if os.name != 'nt' and hasattr(os, 'waitid') and unreaped(process, block=True):
                             kill_process_tree(process)
                         process.wait()
+                        remove_session_record(process)
                         events.put(None)
                 reader = threading.Thread(target=read, daemon=True)
                 reader.start()
@@ -1874,6 +1886,7 @@ class Client:
                 if p is not None:
                     try:
                         p.wait(timeout=5)
+                        remove_session_record(p)
                     except subprocess.TimeoutExpired:  # must not replace the error already raised
                         logger.warning('Claude Code (pid %s) is still running after it was stopped', p.pid)
                     shutil.rmtree(tmp, ignore_errors=True)  # what Windows would not delete while native had it open
